@@ -1,24 +1,32 @@
-# マルコメ杯アプリ 引き継ぎメモ（2026-07-07）
+# マルコメ杯アプリ 引き継ぎメモ（最終更新 2026-12-16）
 
 ## プロジェクト概要
-競馬仲間3人（西澤・髙坂・小出）で使うG1競馬ゲームアプリ。
-- **POG**（指名馬育成ゲーム）
-- **G1三頭勝負**（毎週G1で3頭を選んでポイント対決）
+競馬仲間3人（西澤／髙坂／小出）で使う競馬ゲームアプリ。
+- **マルコメ杯POG**（`pog.html`）… 指名馬育成ゲーム。ランキング／指名馬／レース結果／**コラム**／各種設定のタブ構成
+- **G1三頭勝負**（`santozanmai.html`）… 毎週G1で3頭を選んでポイント対決
+
+ユーザー（tknishi2438-ctrl）はアプリ運営者。毎週末、netkeibaのPOGページのスクリーンショットを3人分貼って
+「レース結果更新して」と依頼してくるのが定期作業。
 
 ---
 
 ## ファイル構成
 ```
 /Users/nishitk_apple/Claude/marukome/
-  ├── index.html             トップページ
-  ├── pog.html               POGアプリ
-  ├── santozanmai.html       G1三頭勝負アプリ
-  ├── pog_race_history.csv   POG出走レース記録（ローカル管理用）
-  ├── top_2607.png           トップページ画像（現在使用中・劇画調AI生成・第32回開幕版）
-  ├── top_2606.png           旧トップページ画像（優勝記念版）
-  ├── top_2605.jpg           旧トップページ画像（5月版）
-  └── marukomecup_top.png    旧トップページ画像
+  ├── index.html                トップページ（画像＋POG／三頭勝負バナー）
+  ├── pog.html                  POGアプリ（コラム記事もこの中にHTML直書き）
+  ├── santozanmai.html          G1三頭勝負アプリ
+  ├── pog_race_history.csv      POG出走レース記録（ローカル控え。アプリは読まない）
+  ├── HANDOFF.md                このファイル
+  ├── top_2609_g1.png           ★現在使用中のトップ画像（秋G1版）
+  ├── top_2609.png / top_2607_natsu.png / top_2607.png / top_2606.png / top_2605.jpg  旧画像
+  ├── marukome-kun.png          マスコット全身（コラム見出し用）
+  ├── marukome-kun_face.png     表情6種のシート（元画像）
+  └── marukome-{normal,wink,smile,tehe,happy,serious}.png  表情を切り出した320×320
 ```
+`.claude/launch.json` に `marukome`（`python3 -m http.server 8081`）を定義済み。
+プレビューは必ず `preview_start {name:"marukome"}` → `http://localhost:8081/pog.html` で開くこと。
+**`data:` URLで開くと相対パスの画像（マスコット）が全部壊れて見える**ので注意（実際には壊れていない）。
 
 ---
 
@@ -29,21 +37,12 @@
 | URL | https://tknishi2438-ctrl.github.io/marukome/ |
 | GitHub | https://github.com/tknishi2438-ctrl/marukome |
 | データ保存 | Firebase Firestore（プロジェクト：marukome-cup） |
+| ブランチ | `main` に直接コミット＆プッシュ |
 
-### デプロイ方法（毎回この3行）
-```bash
-git add pog.html santozanmai.html index.html
-git commit -m "変更内容のメモ"
-git push
-```
-
----
-
-## Firebase設定（コード内に埋め込み済み）
+### Firebase設定（コード内に埋め込み済み）
 ```
 apiKey: "AIzaSyCxtkpZ-jVcjk7713SwvfGLn6XN5OE81Hs"
 projectId: "marukome-cup"
-authDomain: "marukome-cup.firebaseapp.com"
 ```
 
 ### Firestoreのドキュメント構造
@@ -52,155 +51,302 @@ authDomain: "marukome-cup.firebaseapp.com"
 - **POGメタ情報**: `db.collection('g1app').doc('pog_meta')` → `{ archives: [{round, title, archivedAt}] }`
 - **三頭勝負**: `db.collection('g1app').doc('data')`
 
-### Firestoreセキュリティルール
-```
-allow read, write: if true;
-```
-期限なし・全員読み書き可。仲間内アプリなのでこれで運用中。
+セキュリティルールは `allow read, write: if true;`（仲間内アプリ）。
 
-### Firestore直接操作の方法（覚書）
-Python3の標準ライブラリ（urllib）でFirestore REST APIを叩ける。
-- GET: `https://firestore.googleapis.com/v1/projects/marukome-cup/databases/(default)/documents/g1app/pog_data?key=<APIKEY>`
-- PATCH: 同URLに `updateMask.fieldPaths=races&updateMask.fieldPaths=nRId` を追加
+---
 
-### ⚠️ レースデータのフィールド構造（重要・間違えると画面に出ない）
-`races` 配列の各要素はアプリ（pog.html）がそのまま `S.races` として使うため、
-**必ずこのフィールド名・型で登録すること**：
+# ★ 定期作業：レース結果の登録
+
+## 全体の流れ
+1. ユーザーが3人分のnetkeibaスクリーンショットを貼る（**前走しか写らないので取りこぼしに注意**）
+2. **JRA全頭監査スクリプトを走らせて、Firestore未登録のレースを機械的に洗い出す**（下記）
+3. 1着の馬があれば **万券ボーナス・レコードボーナスを確認**（下記）
+4. Firestoreに `races` をPATCH、`nRId` を更新
+5. `pog_race_history.csv` に追記
+6. 再監査して0件を確認 → コミット＆プッシュ
+
+## 監査スクリプト（これが本体。スクラッチパッドは消えるので毎回作り直す）
+scratchpadに `common.py`（Firestore読み書きヘルパ）と本体を置き、
+**`cat common.py body.py > run.py` で連結してから `python3 -I run.py`** で実行する。
+
+> ⚠️ `python3 -I` は**スクリプトのあるディレクトリをsys.pathから外す**ので、
+> `from common import load` は必ず失敗する。だから連結して1ファイルにする。
+
+```python
+# common.py
+import urllib.request, json
+KEY="AIzaSyCxtkpZ-jVcjk7713SwvfGLn6XN5OE81Hs"
+BASE="https://firestore.googleapis.com/v1/projects/marukome-cup/databases/(default)/documents/g1app/pog_data"
+def val(v):
+    k=list(v.keys())[0]
+    if k=="integerValue": return int(v[k])
+    if k=="arrayValue": return [val(x) for x in v[k].get("values",[])]
+    if k=="mapValue": return {kk:val(vv) for kk,vv in v[k].get("fields",{}).items()}
+    if k=="nullValue": return None
+    return v[k]
+def enc(v):
+    if isinstance(v,bool): return {"booleanValue":v}
+    if isinstance(v,int): return {"integerValue":str(v)}
+    if isinstance(v,str): return {"stringValue":v}
+    if isinstance(v,list): return {"arrayValue":{"values":[enc(x) for x in v]}}
+    if isinstance(v,dict): return {"mapValue":{"fields":{k:enc(x) for k,x in v.items()}}}
+    raise TypeError(v)
+def load():
+    d=json.load(urllib.request.urlopen(BASE+f"?key={KEY}"))
+    json.dump(d,open("pog_raw.json","w"),ensure_ascii=False)
+    return {k:val(v) for k,v in d["fields"].items()}
+```
+
+```python
+# audit body
+import re,time,urllib.request
+S=load(); horses=S["horses"]; races=S["races"]
+O={o["id"]:o["name"] for o in S["owners"]}
+have={(r["horseId"], r["date"].replace("/","-")) for r in races}
+ROW=re.compile(r'(\d{4})年(\d{1,2})月(\d{1,2})日 (\S{1,6}) (.{2,24}?) (芝|ダ|障芝|障ダ)(\d+) (\S+) (\d+) (\d+) (\S+) ')
+for h in horses:
+    u=h.get("jraUrl")
+    if not u: continue
+    req=urllib.request.Request(u,headers={"User-Agent":"Mozilla/5.0"})
+    t=urllib.request.urlopen(req,timeout=30).read().decode("shift_jis","replace")
+    tt=re.sub(r"\s+"," ",re.sub(r"<[^>]+>"," ",t))
+    for m in ROW.finditer(tt):
+        y,mo,da,ba,rn,sf,di,cd,hd,pop,fin = m.groups()
+        dt=f"{y}-{int(mo):02d}-{int(da):02d}"
+        if (h["id"],dt) not in have:
+            print(dt,O[h["ownerId"]],h["name"],ba,rn.strip(),f"{sf}{di}",hd+"頭",pop+"人気","→",fin+"着")
+    time.sleep(0.2)
+```
+
+### ⚠️ 正規表現で踏んだ罠（2回踏んだ）
+- **レース名を `(.+?)` にしてはいけない。** ページ上部の生年月日（例「2024年1月9日」）から
+  マッチが始まり、`.+?` が血統・賞金のかたまりを全部飲み込んで壊れたデータを出す。
+  → **`(.{2,24}?)` のように長さで縛る**こと。場も `(\S{1,6})` で縛る。
+- ダート表記は JRAでは **`ダ1400`（「ダート」ではない）**。`(芝|ダ|障芝|障ダ)` にすること。
+
+### ⚠️ JRAの成績表は反映が遅れる（週明け火曜ごろまで）
+日曜開催の翌日に監査すると、**出走レース表にまだ当日の行がない**ことがある。
+そのときは同じページの **「出走・出馬投票履歴」欄**に結果が出ている：
+```
+... | 12月5日 | 12月6日 | - | - | - | - | 阪神4 | レース | -7着 | - | ...
+```
+8つの日付カラムに対して8つの結果セルが並ぶ構造。何番目のセルかで日付が決まる。
+ここで「どの競馬場の第何レースで何着か」を特定し、
+**レース名・頭数・払戻はnetkeibaで裏取り**する（下記）。
+
+### netkeibaでの裏取り手順
+CORSプロキシ `https://r.jina.ai/` 経由で取得する（他のプロキシは全滅）。
+```bash
+# その日の全レースID一覧
+curl -s "https://r.jina.ai/https://race.netkeiba.com/top/race_list.html?kaisai_date=20261205" -o k.txt
+grep -oE "race_id=[0-9]{12}" k.txt | sort -u
+# race_id = 年(4) + 場(2) + 回(2) + 日(2) + R(2)
+#   場コード: 01札幌 02函館 03福島 04新潟 05東京 06中山 07中京 08京都 09阪神 10小倉
+# レース結果＋払戻
+curl -s "https://r.jina.ai/https://race.netkeiba.com/race/result.html?race_id=202609050104" -o r.txt
+grep -nE "^\| *(単勝|馬連|馬単|複勝) " r.txt     # 払戻
+grep -oE "^\| [0-9]+ \| [0-9]+ \| [0-9]+ \| \[[^]]+\]" r.txt   # 着順一覧（頭数の確認に使う）
+```
+
+---
+
+## ⚠️ レースデータのフィールド構造（間違えると画面に出ない）
+`races` 配列の各要素は `pog.html` がそのまま `S.races` として使う。
+**必ずこのフィールド名・型で登録すること**（`raceName`/`result` ではない）：
 ```json
 {
-  "id": 9,                    // integer。nRIdの現在値から連番
-  "horseId": 29,              // integer。Firestoreのhorses配列のid
-  "date": "2026/06/13",       // string "YYYY/MM/DD"
-  "name": "2歳新馬",           // string。レース名（raceNameではない！）
-  "grade": "newface",          // G1|G2|G3|OP|flat(平場)|maiden(未勝利)|newface(新馬)
+  "id": 75,                    // integer。nRIdの現在値から連番
+  "horseId": 1,                // integer。horses配列のid
+  "date": "2026/12/13",        // string "YYYY/MM/DD"（スラッシュ区切り）
+  "name": "阪神JF(G1)",         // string。レース名（格付けは()付きで含める慣習）
+  "grade": "G1",               // G1|G2|G3|OP|flat|maiden|newface
   "region": "JRA",             // JRA|local|overseas
-  "place": "5",                // string！ "1"〜"9"|"last"|"stopped"|"scratch"
-  "confirmed": false,          // boolean
+  "place": "9",                // string！
+  "confirmed": true,           // boolean
   "sp_record": false, "sp_tansho": false, "sp_umaren": false,
   "sp_umatan": false, "sp_derby": false, "sp_g1x2": false
 }
 ```
 登録後は `nRId` を「最後のid+1」に更新する。
+PATCHは `?key=<APIKEY>&updateMask.fieldPaths=races&updateMask.fieldPaths=nRId`。
 
-### レース登録の手順（定期作業）
-1. ユーザーからnetkeibaのPOGページ（みんなのPOG）のスクリーンショットをもらい、出走馬・日付・レース名・着順を特定する
-2. FirestoreのhorsesからhorseId（馬名で照合）を確認する
-3. 可能ならJRAの各馬ページ（horses[].jraUrl）で結果を照合する
-4. Pythonスクリプトで既存races配列に追記PATCH（上記フィールド構造厳守）
-5. `pog_race_history.csv` にも追記（列: name,date,raceName,result）
+### gradeの対応表
+| 画面表記 | grade |
+|---|---|
+| 2歳新馬 | `newface` |
+| 2歳未勝利 | `maiden` |
+| ◯◯賞(1勝クラス) | `flat` |
+| クローバー賞(OP) / アイビーS(L) | `OP` |
+| 重賞 | `G1` / `G2` / `G3` |
 
-### ⚠️ レコード勝ちの確認方法（1着の場合は必ず実施）
-**馬ページの出走履歴にはレコード表記が出ない！** 必ずレース結果ページで確認すること：
-1. 馬ページHTML内の該当レース行付近から `accessS.html?CNAME=...` リンクを抽出
-2. そのレース結果ページを取得し、勝ちタイムの横に「レコード」表記があるか確認
-3. レコードなら該当レースの `sp_record: true` で登録（ボーナスポイント対象）
-（実例：2026/07/05 ショウナンガレオンの函館2歳新馬1着はレコード勝ちだったが、馬ページだけ見て見落としかけた）
-
-### ⚠️ 着順（place）の登録値に注意
-`place` に "10" や "13" など9を超える数字を入れてはいけない（アプリの選択肢にない値）。
+### ⚠️ 着順（place）の登録値
+`"10"` や `"13"` など9を超える数字を入れてはいけない（アプリの選択肢にない）。
+- 1〜8着 → `"1"`〜`"8"`
 - 9着以下（最下位を除く）→ `"9"`（0pt）
-- **最下位（ドンジリ）→ `"last"`（−3ptペナルティ！）** 頭数と着順を必ず見比べて判定する
-（実例：2026/08/16 ユタライト13頭立て13着を"13"で登録しかけた→最下位なので"last"が正しい）
+- **最下位（ドンジリ）→ `"last"`（−3ptペナルティ）** 頭数と着順を必ず見比べる
+- 競走中止 → `"99"`（−3pt）／競走除外・取消 → `"98"`（0pt）
+
+（実例：ユタライト13頭立て13着を`"13"`で登録しかけた→`"last"`が正解。
+　ジーティーギャングの8頭立て7着は最下位ではないので`"7"`。）
 
 ### ⚠️ 万券ボーナス（単勝・馬連・馬単）の適用条件
 **指名馬が1着になったときだけ**確認・適用する（ユーザー確認済み 2026-07-27）。
-2着以下の場合は馬連・馬単に絡んでいても対象外なので、払戻金の確認自体が不要。
-1着のときはレース結果ページの払戻金で単勝・馬連・馬単がそれぞれ10,000円以上かを確認し、
-該当すれば `sp_tansho` / `sp_umaren` / `sp_umatan` を true で登録する。
+2着以下なら馬連・馬単に絡んでいても対象外で、払戻を見る必要すらない。
+1着のときだけレース結果ページの払戻を見て、単勝・馬連・馬単がそれぞれ10,000円以上かを確認し、
+該当すれば `sp_tansho` / `sp_umaren` / `sp_umatan` を true にする。
 
-### ⚠️ netkeibaのグループページに注意
-netkeibaのPOGグループ（group_id=112540）は**第31回のもの**。
-第32回の馬とは別なので、netkeibaスクレイピング（pog-race-scraperスキル）は現状使えない。
-レース情報はユーザーのスクリーンショットかJRAページから取得する。
+### ⚠️ レコード勝ちの確認（1着のときのみ）
+レコードは勝ち馬にしか付かないので、**1着のときだけ**確認すればよい。
+馬ページの出走履歴にはレコード表記が出ないので、netkeibaのレース結果ページで確認する。
+（実例：2026/07/05 ショウナンガレオンの函館2歳新馬1着はレコード勝ちで+5pt）
+
+### ⚠️ netkeibaのグループページは使えない
+netkeibaのPOGグループ（group_id=112540）は**第31回のもの**。第32回の馬とは別。
+`pog-race-scraper` スキルは現状使えない。情報はスクショ＋JRA＋netkeibaレース結果から取る。
 
 ---
 
-## 現在のFirestoreデータ状態（2026-08-23時点）
+# 現在のデータ状態（2026-12-16時点）
+
 | 項目 | 値 |
 |------|-----|
 | シーズン | **第32回**（2026-06-13 〜 2027-05-30） |
-| レース数 | 19件（id 9〜27、nRId: 28）※id 1〜8は欠番（誤登録の削除等） |
-| 指名馬 | 45頭（id 1〜15 ニシタカ／16〜30 Kサカ／31〜45 Kイデ） |
-| JRAリンク | 34頭登録済み・**11頭未登録**（デビュー前） |
+| レース数 | **69件**（id 9〜77、`nRId`: 78）※id 1〜8は欠番 |
+| 指名馬 | 45頭（id 1〜15 西澤／16〜30 髙坂／31〜45 小出） |
+| JRAリンク | 37頭登録済み・**8頭未登録**（いずれも未デビュー） |
 
-### 登録済みレース（第32回）
-| id | 馬名 | 指名者 | 日付 | レース | 着順 |
-|----|------|--------|------|--------|------|
-| 9 | アセンシオン | Kサカ | 6/13 | 2歳新馬 | 5着 |
-| 10 | ユタライト | Kイデ | 6/13 | 2歳新馬 | 6着 |
-| 11 | インカルナータ | ニシタカ | 6/14 | 2歳新馬 | 1着 |
-| 12 | ダイナマイク | ニシタカ | 6/14 | 2歳新馬 | 4着 |
-| 13 | スノーウィスパー | Kサカ | 6/20 | 2歳新馬 | 6着 |
-| 14 | ラガリーガ | ニシタカ | 6/21 | 2歳新馬 | 8着 |
-| 15 | ステラトップガン | Kサカ | 6/27 | 2歳新馬 | 2着 |
-| 16 | ラッキースパークル | Kサカ | 6/28 | 2歳新馬 | 3着 |
-| 17 | ジャンゴッド | Kサカ | 7/5 | 2歳新馬 | 8着 |
-| 18 | ショウナンガレオン | Kイデ | 7/5 | 2歳新馬 | 1着（レコード） |
-| 19 | リサナウト | ニシタカ | 7/12 | 2歳新馬 | 1着 |
-| 20 | ウィクフォード | ニシタカ | 7/12 | 2歳新馬 | 2着 |
-| 21 | アセンシオン | Kサカ | 7/11 | 2歳未勝利 | 9着以下 |
-| 22 | エルドボルグ | Kイデ | 7/12 | 2歳新馬 | 1着 |
-| 23 | ステラトップガン | Kサカ | 7/19 | 2歳未勝利 | 1着 |
-| 24 | ダノンダックス | Kサカ | 7/26 | 2歳新馬 | 2着 |
-| 25 | アレオクール | Kイデ | 8/2 | 2歳新馬 | 4着 |
-| 26 | ラガリーガ | ニシタカ | 8/9 | 2歳未勝利 | 1着（レコード） |
-| 27 | ユタライト | Kイデ | 8/16 | 2歳未勝利 | 最下位（−3pt） |
+## 順位（2026-12-16）
+| 順位 | 指名者 | ポイント | 勝ち上がり | 未デビュー |
+|---|---|---|---|---|
+| 1位 | 小出 | **63pt** | 3頭 | 7頭 |
+| 2位 | 西澤 | **55pt** | 6頭 | 2頭 |
+| 3位 | 髙坂 | **53pt** | 6頭 | 4頭 |
 
-### JRA未登録の11頭（デビュー後にJRA検索して追記する）
-- ニシタカ: ラニアケア(11)、アステリアドンナ(12)
-- Kサカ: サルティリア(20)、レヴェレーター(21)
+**10pt差・2pt差の大接戦。**
 
-※2026-09-21：id 28は「オルトルゴ」の誤登録だったため「トップレイアー」（父モーリス×母スマートレイアー、大久保龍志厩舎）に差し替え。JRA情報登録済み。8/16新潟2歳新馬1着をレースid 34で追加登録。
-- Kイデ: リーベスグルース(33)、ベルオナチュレル(38)、ソウマムソウ(39)、シャムリベルク(40)、オディオペルデレ(44)、ウインヴァンガード(45)
+### 馬別ポイント上位
+| pt | 馬名 | 指名者 | 内訳 |
+|---|---|---|---|
+| 53 | ショウナンガレオン | 小出 | 新馬1着(8)＋レコード(5)＋札幌2歳S・G3 1着(20)＋東スポ杯・G2 2着(20) |
+| 25 | ゴールデンプロミス | 髙坂 | 未勝利1着(5)＋ラジオNIKKEI杯京都2歳S・G3 1着(20) |
+| 13 | インカルナータ | 西澤 | 新馬1着(8)＋馬単万券(5) |
+| 10 | ラガリーガ | 西澤 | 未勝利1着(5)＋レコード(5) |
 
-※2026-08-23にJRA馬名検索で19頭を再確認→8頭がヒットし登録完了（ノイエルング1・レジューノワール10・ククイプカ13・ジーティーギャング14・スターリーフライト22・ラトナジャーラ25・ハートノート26・エクアトーレ37）。残り11頭は未ヒット。
+## 未デビュー13頭（ここから順位がひっくり返る可能性あり）
+| 指名者 | 馬名 | 父 × 母 | jraUrl |
+|---|---|---|---|
+| 西澤 | ククイプカ | マカヒキ × **アパパネ** | 済 |
+| 西澤 | アステリアドンナ | エピファネイア × ― | 未 |
+| 髙坂 | ラトナジャーラ | サートゥルナーリア × **シンハライト** | 済 |
+| 髙坂 | スターリーフライト | コントレイル × ヤングスター | 済 |
+| 髙坂 | サルティリア | サートゥルナーリア × ― | 未 |
+| 髙坂 | レヴェレーター | エピファネイア × ― | 未 |
+| 小出 | オールシティキング | **Flightline** × セルフレスリー | 済 |
+| 小出 | ベラジオパンテーラ | キズナ × ダイワダッチェス | 済 |
+| 小出 | リーベスグルース | キタサンブラック × ― | 未 |
+| 小出 | ベルオナチュレル | モーリス × ― | 未 |
+| 小出 | ソウマムソウ | Frankel × ― | 未 |
+| 小出 | シャムリベルク | エピファネイア × ― | 未 |
+| 小出 | オディオペルデレ | レイデオロ × ― | 未 |
 
-### JRA馬名検索のやり方（Claude in Chrome）
-1. `https://www.jra.go.jp/keiba/` に移動し「競走馬検索」リンクをJSでclick()（直接URLはパラメータエラーになる）
-2. 検索フォーム `input[name="iv_h_name"]` に馬名を入れ、**`onclick`に`doSearch`を含むアンカー**をclick()
-   → ページ内に「検索」というテキストのリンクが2つあり（1つはヘッダーのmodal_open）、
-     テキスト一致で拾うと何も起きない。必ず `a[onclick*="doSearch"]` で選ぶこと
-3. 結果ページの `a[href*="accessU"]` から馬ページURL（CNAME）を取得（ヒット数は本文の「検索結果N」）
-4. **結果ページにも検索フォームが残っている**ので、「結果読み取り＋次の馬の検索実行」を1回のJS実行にまとめると速い
-5. 馬ページから父・母・母父・調教師・毛色・馬主・生産牧場をパースしてFirestoreのhorsesにPATCH
-   （馬ページは Python+urllib で取得可・shift_jisデコード。「プロフィール」以降を正規表現で抽出）
+※レジューノワール（キタサンブラック×**アーモンドアイ**／西澤）は11/29に新馬勝ちでデビュー済み。
+
+### JRA馬名検索のやり方（Claude in Chrome／デビュー後にjraUrlを登録する手順）
+1. `https://www.jra.go.jp/keiba/` に移動し「競走馬検索」リンクをJSで `click()`（直接URLはパラメータエラー）
+2. `input[name="iv_h_name"]` に馬名を入れ、**`a[onclick*="doSearch"]`** を `click()`
+   → 「検索」というテキストのリンクが2つあり（1つはヘッダーのmodal_open）、
+     テキスト一致で拾うと**何も起きない**。必ず `onclick` で選ぶこと
+3. 結果ページの `a[href*="accessU"]` から馬ページURL（CNAME）を取得
+4. 結果ページにも検索フォームが残るので「結果読み取り＋次の馬の検索」を1回のJS実行にまとめると速い
+5. 馬ページはPython+urllibで取得可（**shift_jisデコード**）。父・母・母父・調教師・毛色・馬主・生産牧場をパースしてPATCH
 
 ### アーカイブ
 - `pog_s31`：第31回（レース148件・馬45頭・優勝 髙坂171pt）
 
 ---
 
-## POGアプリの重要な仕様（pog.html）
-- **ポイント表**（`S.ptTable`）・**特別ポイント**（`S.spPts`）はFirestoreにシーズンごと保存
-- アーカイブ参照時はそのシーズン当時の設定で計算される
-- `winnerId` があるとランキング1位に🏆表示（現在は31回アーカイブのみ）
-- 指名馬一覧：馬名横に「出」（出走済み・青）「勝」（1着あり・金）バッジ、オーナー見出しに「出走 n/15 勝利 n/15」カウント表示（2026-07-07追加）
+## ポイント表（Firestoreにシーズンごと保存）
+```
+ptTable = {G1:[50,30,20,15,10,5], G2:[30,20,15,0,0,0], G3:[20,15,10,0,0,0],
+           OP:[15,8,0,0,0,0], flat:[10,0,0,0,0,0], maiden:[5,0,0,0,0,0], newface:[8,0,0,0,0,0]}
+spPts   = {record:5, tansho:10, umaren:5, umatan:5, derby:50, g1x2:50}
+```
+配列は1着〜6着の順。最下位 `last` と競走中止 `99` は −3pt。
+アーカイブ参照時はそのシーズン当時の設定で計算される。
 
 ---
 
-## 直近の変更履歴（詳細はgit log参照）
+# コラム「マルコメくんの血統ラボ」（pog.htmlのcolumnタブ）
 
-### 2026-06-22〜07-07（第32回レース登録開始）
-- レース結果の登録運用開始（id 9〜16の8件）
-- **教訓**：racesのフィールド名を間違えて登録→画面に出ないバグ。正しい構造は上記参照（name/place/grade等。raceName/resultではない）
-- **教訓**：netkeibaグループ112540は31回の馬なので32回には使えない
-- 確認済みチェックボックスの行背景が黒くなるバグ修正（`#f0fdf4`/白に）
-- 指名馬一覧に出走済み・勝利マークとオーナー別カウント追加
-- ステラトップガンのJRA情報登録（他19頭は未デビューで未登録）
+馬型ロボットAI「**マルコメくん**」が、45頭の血統とレースデータを解析して書く、という体裁のブログ記事。
+HTMLは `pog.html` の `<div id="column" class="sec">` 内に直書き。**新しい号を一番上に差し込む**。
 
-### それ以前
-- 2026-06-10：第31回終了（優勝 髙坂171pt）→ `pog_s31` アーカイブ
-- 2026-06-11〜17：第32回セットアップ（45頭登録・抽せん馬ボーナス廃止・集計期間設定）
+| 号 | タイトル | 日付 |
+|---|---|---|
+| vol.5 | 6勝して最下位、4勝して首位 | 2026.11.24 |
+| vol.4 | 45頭の現在地 | 2026.10.20 |
+| vol.3 | 衝撃の6馬身差（Flightline産駒） | 2026.09.08 |
+| vol.2 | 種牡馬分析 | ― |
+| vol.1 | ― | ― |
+
+### 使えるCSSクラス
+`article` / `article-head` / `article-label` / `article-title` / `article-sub` / `lab-byline` /
+`article-body` / `article-h`（緑の見出しバー）/ `article-h2` / `article-hl`（黄色マーカー）/
+`article-box`（囲み）/ `article-caption` / `article-note`（出典）/
+`article-scroll` + `article-table`（横スクロール表。`tr.pick` で緑ハイライト）/
+`mk-comment` + `mk-bubble`（マルコメくんの吹き出し）/ `lab-sign`（締めの署名）
+
+### 書くときの約束ごと
+- **順位（ランキング）の数字をコラムに重ねて書かない**…と以前言われたが、
+  vol.5では「ねじれ」が記事の主題だったので順位表を入れてユーザーOKだった。主題次第。
+- マスコット画像は表情を使い分ける（`normal` → `serious` → `tehe` → `wink` → `smile` の流れが定番）。
+  **同じ表情を連続させない**。
+- 誰かを落とす書き方にしない。数字が厳しい人にはマルコメくんがフォローを入れる。
+- 記事末に `article-note` で「データ：マルコメ杯POG登録データ（YYYY年M月D日時点・全45頭／登録レース N件）、JRA公式」を入れる。
+
+### vol.5の内容（vol.6を書くときの前提）
+「勝ち星とポイントのねじれ」が主題。11/24時点で髙坂6勝なのにポイント最下位、小出4勝で首位。
+**重賞・OPで動いた40ptすべてがショウナンガレオン1頭のもの＝100%独占**という数字を柱にした。
+→ **その後11/28にゴールデンプロミスがG3を勝ったので、この「100%独占」は過去のものになっている。**
+vol.6を書くなら「30pt差が10pt差になった」「髙坂が重賞0ptから脱出」が素直な続き。
 
 ---
 
-## 残件
-- **レース結果の定期登録**：毎週末後、ユーザーからスクリーンショットをもらって登録（次は7/5のジャンゴッド（Kサカ）・ショウナンガレオン（Kイデ）出走予定分から）
-- **JRA未登録19頭の情報追記**：デビュー後にJRA検索→jraUrl・血統をFirestoreへ（手順は上記）
+## 直近の変更履歴（詳細は `git log`）
+| コミット | 内容 |
+|---|---|
+| f819701 | POG：12/13のレース結果3件 |
+| eb272e9 | POG：11/28〜12/5のレース結果7件（ゴールデンプロミスG3制覇） |
+| 5e5a557 | POG：コラムvol.5 |
+| d7b7dac | POG：11/7〜11/23のレース結果11件 |
+| a253445 | 三頭勝負：レース結果ページのURLから着順まで自動取り込み |
+| 87cac71 | 三頭勝負：馬名プリセットをURL貼り付けで取り込めるように |
+| 674c770 | POG：コラムvol.4 |
+| eb0b61f | トップページ画像を秋のG1版に差し替え |
+
+### santozanmai.html の最近の改修（2026-11）
+netkeibaの**レース結果ページのURLを貼るだけ**で、レース名・頭数・全着順を自動取り込みするようにした。
+- `normalizeMarkdown()`…画像を除去してから入れ子リンクを3回ほどく（netkeibaの馬名セルが `[馬名![img](..)](.. "名")` という形のため）
+- `parseRaceResult()`…結果テーブルをパースして `{raceName, date, rows, starters}` を返す
+- `applyRaceResult()`…中止→99／除外・取消・失格→98 に変換して `importedPlaces` に入れる
+- 取得は `HORSE_IMPORT_PROXY = 'https://r.jina.ai/'`。失敗時は貼り付けフォールバックのdetailsが自動で開く
 
 ---
 
-## ユーザー情報
+## 残件・次にやること
+- **レース結果の定期登録**（毎週末）
+- **年末2歳G1**：朝日杯FS（12/20・阪神 芝1600）／ホープフルS（12/26・中山 芝2000）
+  → ショウナンガレオンがホープフルSに向かえば今シーズンの決着点。G1は1着50pt・2着30ptなので順位は一撃で変わる
+- **コラムvol.6**：年末G1の答え合わせ（上記参照）
+- **未デビュー13頭**：デビューしたらJRA検索してjraUrl・血統をFirestoreへ（8頭はjraUrlすら未登録）
+- 2歳未勝利戦は年内で終了。出走済み未勝利の馬には残り時間がない
+
+---
+
+## ユーザー情報・進め方
 - GitHubユーザー名：tknishi2438-ctrl
-- 初心者なので丁寧に説明すること
-- ターミナル操作はコマンドを1行ずつ教えず、私（Claude）が直接実行する
+- **競馬アプリ運営は趣味。技術は初心者なので丁寧に説明する**
+- **ターミナル操作はコマンドを1行ずつ教えない。Claudeが直接実行する**
+- コミット・プッシュは「プッシュして」と言われてから行う（勝手にやらない）
+- コミットは関連ファイルだけをaddする。`.DS_Store` / `pog_data.json` / `pog-race-scraper/` /
+  `.claude/settings.local.json` などは未追跡・未コミットのまま置いてある
